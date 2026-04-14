@@ -53,10 +53,11 @@ class EvictionGroupInfo:
 
 
 class ExpertCache:
-    def __init__(self, make_module: callable, main_size: int, offload_size: int, buffer_size: int):
+    def __init__(self, make_module: callable, main_size: int, offload_size: int, buffer_size: int, moe_logger=None):
         """Dynamically loads an array of modules with identical hyperparameters"""
         self.module_type = self.module_size = self.device = None
         self.active = False
+        self.moe_logger = moe_logger
 
         self.registered_experts: Dict[ExpertUID, ExpertInfo] = dict()
 
@@ -118,7 +119,13 @@ class ExpertCache:
         raise ValueError("Cache is full")
 
     def load_experts(
-            self, *uids: ExpertUID, unordered: bool = False) -> Iterator[Tuple[ExpertUID, MixtralExpertWrapper]]:
+            self,
+            *uids: ExpertUID,
+            unordered: bool = False,
+            request_id: Optional[int] = None,
+            layer_id: Optional[int] = None,
+            phase: Optional[str] = None,
+    ) -> Iterator[Tuple[ExpertUID, MixtralExpertWrapper]]:
         """
         :example:
         >>> for uid, expert in expert_cache.load_experts(*list_of_uids, unordered=True):
@@ -139,6 +146,9 @@ class ExpertCache:
 
         assert len(set(info.eviction_group for info in infos)) == 1, "experts must be in the same evicton group"
         eviction_group = self.group_infos[infos[0].eviction_group]
+
+        requested_offloaded = {info.uid: info.offloaded for info in infos}
+
         for info in infos:
             eviction_group.mark_used(info)
 
@@ -158,27 +168,49 @@ class ExpertCache:
             for _ in range(window_size):
                 info_to_load = infos_to_load.popleft()
                 infos_in_loading.append(info_to_load)
-                experts_in_loading.append(
-                    self._swap(info_to_load, eviction_group.choose_expert_to_evict()))
+                loaded_expert, evicted_uid = self._swap(info_to_load, eviction_group.choose_expert_to_evict())
+                experts_in_loading.append((info_to_load.uid, loaded_expert, evicted_uid))
 
             for info in infos:
                 if len(pre_loaded_infos) > 0 and info is pre_loaded_infos[0]:
                     pre_loaded_infos.popleft()
+                    if self.moe_logger is not None and layer_id is not None:
+                        self.moe_logger.log_cache(
+                            request_id=request_id,
+                            layer_id=layer_id,
+                            expert_idx=info.uid[1],
+                            cache_hit=not requested_offloaded[info.uid],
+                            did_load=False,
+                            evicted_expert_idx=None,
+                            phase=phase,
+                        )
                     yield (info.uid, pre_loaded_experts.popleft())
                 elif len(infos_in_loading) > 0 and info is infos_in_loading[0]:
                     infos_in_loading.popleft()
-                    yield (info.uid, experts_in_loading.popleft())
+                    loaded_uid, loaded_expert, evicted_uid = experts_in_loading.popleft()
+                    assert loaded_uid == info.uid
+                    if self.moe_logger is not None and layer_id is not None:
+                        self.moe_logger.log_cache(
+                            request_id=request_id,
+                            layer_id=layer_id,
+                            expert_idx=info.uid[1],
+                            cache_hit=not requested_offloaded[info.uid],
+                            did_load=True,
+                            evicted_expert_idx=evicted_uid[1],
+                            phase=phase,
+                        )
+                    yield (info.uid, loaded_expert)
                     if len(infos_to_load) > 0:
                         info_to_load = infos_to_load.popleft()
                         infos_in_loading.append(info_to_load)
-                        experts_in_loading.append(
-                            self._swap(info_to_load, eviction_group.choose_expert_to_evict()))
+                        loaded_expert, evicted_uid = self._swap(info_to_load, eviction_group.choose_expert_to_evict())
+                        experts_in_loading.append((info_to_load.uid, loaded_expert, evicted_uid))
                 else:
                     raise RuntimeError("internal error: caching algorithm failed")
         finally:
             self.active = False
 
-    def _swap(self, info_to_load: ExpertInfo, info_to_evict: ExpertInfo) -> nn.Module:
+    def _swap(self, info_to_load: ExpertInfo, info_to_evict: ExpertInfo) -> Tuple[nn.Module, ExpertUID]:
         """Swap an offloaded expert (info_to_load) with an on-device expert (info_to_evict) return the loaded expert"""
         assert info_to_load.offloaded and not info_to_evict.offloaded
         assert info_to_load.eviction_group == info_to_evict.eviction_group
@@ -198,4 +230,4 @@ class ExpertCache:
         info_to_evict.offloaded, info_to_load.offloaded = info_to_load.offloaded, info_to_evict.offloaded
         info_to_evict.index, info_to_load.index = info_to_load.index, info_to_evict.index
         self.group_infos[info_to_load.eviction_group].swap(info_to_load, info_to_evict)
-        return device_expert_buffer
+        return device_expert_buffer, info_to_evict.uid

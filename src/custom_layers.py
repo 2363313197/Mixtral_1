@@ -11,6 +11,7 @@ from torch.nn import functional as F
 
 from .packing import pack_4bit_u8_common, pack_2bit_u8_common, unpack_4bit_u8_common, unpack_2bit_u8_common
 from .triton_kernels import triton_matmul4_transpose, triton_matmul3_transpose, triton_matmul2_transpose
+from .moe_trace import MoeTraceLogger
 
 
 class HQQLinearTritonSavable(HQQLinear):
@@ -257,7 +258,7 @@ class MixtralBLockSparseTop2MLP_HQQ(nn.Module):
 
 
 class SparseMoeWrapper(nn.Module):
-    def __init__(self, config, layer_id, gate, expert_cache):
+    def __init__(self, config, layer_id, gate, expert_cache, moe_logger: MoeTraceLogger | None = None):
         super().__init__()
 
         self.hidden_dim = config.hidden_size
@@ -268,6 +269,7 @@ class SparseMoeWrapper(nn.Module):
 
         self.gate = gate
         self.experts = expert_cache
+        self.moe_logger = moe_logger
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         batch_size, sequence_length, hidden_dim = hidden_states.shape
@@ -291,9 +293,27 @@ class SparseMoeWrapper(nn.Module):
 
         active_experts = selected_experts.flatten().unique().tolist()
 
+        request_id = None
+        phase = "prefill" if sequence_length > 1 else "decode"
+        if self.moe_logger is not None:
+            request_id = self.moe_logger.log_routing(
+                layer_id=self.layer_id,
+                batch_size=batch_size,
+                sequence_length=sequence_length,
+                selected_experts=selected_experts,
+                routing_weights=routing_weights,
+                active_experts=active_experts,
+                phase=phase,
+            )
+
         # Loop over all available experts in the model and perform the computation on each expert
         for (_layer_index, expert_idx), expert_layer in self.experts.load_experts(
-                *((self.layer_id, expert_idx) for expert_idx in active_experts), unordered=True):
+                *((self.layer_id, expert_idx) for expert_idx in active_experts),
+                unordered=True,
+                request_id=request_id,
+                layer_id=self.layer_id,
+                phase=phase,
+        ):
             idx, top_x = torch.where(expert_mask[expert_idx])
             assert top_x.shape[0] > 0
 

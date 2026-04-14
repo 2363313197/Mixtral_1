@@ -25,6 +25,7 @@ from .custom_layers import (
     SparseMoeWrapper,
 )
 from .utils import with_default_dtype
+from .moe_trace import MoeTraceLogger
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,7 @@ def build_model(
     quant_config: QuantConfig,
     offload_config: OffloadConfig,
     state_path: str,
+    moe_logger: MoeTraceLogger | None = None,
 ):
     model_name = "mistralai/Mixtral-8x7B-Instruct-v0.1"
 
@@ -206,6 +208,7 @@ def build_model(
         main_size=offload_config.main_size,
         offload_size=offload_config.offload_size,
         buffer_size=offload_config.buffer_size,
+        moe_logger=moe_logger,
     )
     for layer_idx in trange(model_config.num_hidden_layers, desc="Loading experts"):
         curr_layer = model.model.layers[layer_idx]
@@ -214,6 +217,7 @@ def build_model(
             layer_idx,
             curr_layer.block_sparse_moe.gate,
             expert_cache,
+            moe_logger=moe_logger,
         )
 
         for expert_idx in range(model_config.num_local_experts):
