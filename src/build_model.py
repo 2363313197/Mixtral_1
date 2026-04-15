@@ -2,6 +2,7 @@ import os
 import json
 from functools import cache
 from dataclasses import dataclass
+from typing import Optional
 import typing as tp
 
 import torch
@@ -39,6 +40,7 @@ class OffloadConfig:
 class PrefetchConfig:
     policy: str = "none"
     budget: int = 2
+    enabled_layers: Optional[tuple[int, ...]] = None
 
 
 class QuantConfig:
@@ -226,6 +228,7 @@ def build_model(
             moe_logger=moe_logger,
             prefetch_policy=prefetch_config.policy,
             prefetch_budget=prefetch_config.budget,
+            prefetch_enabled_layers=prefetch_config.enabled_layers,
         )
 
         for expert_idx in range(model_config.num_local_experts):

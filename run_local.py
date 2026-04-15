@@ -103,6 +103,11 @@ def parse_args():
         help="Max experts to prefetch per layer per decode round.",
     )
     parser.add_argument(
+        "--prefetch-layers",
+        default=None,
+        help="Optional comma-separated 0-based layer ids that are allowed to prefetch. Example: 7,8,9,12,16,18",
+    )
+    parser.add_argument(
         "--max-new-tokens",
         type=int,
         default=256,
@@ -172,6 +177,21 @@ def load_tokenizer(state_path: Path, fallback_model_name: str):
         )
 
 
+def parse_prefetch_layers(raw_value: str | None):
+    if raw_value is None:
+        return None
+    raw_value = raw_value.strip()
+    if not raw_value:
+        return None
+    parts = [p.strip() for p in raw_value.split(",") if p.strip()]
+    if not parts:
+        return None
+    layers = tuple(sorted({int(p) for p in parts}))
+    if any(layer < 0 for layer in layers):
+        raise ValueError(f"prefetch layer ids must be non-negative, got: {raw_value}")
+    return layers
+
+
 def load_model_and_tokenizer(args):
     state_path = Path(args.state_path)
     if not state_path.exists():
@@ -202,6 +222,7 @@ def load_model_and_tokenizer(args):
     prefetch_config = PrefetchConfig(
         policy=args.prefetch_policy,
         budget=args.prefetch_budget,
+        enabled_layers=parse_prefetch_layers(args.prefetch_layers),
     )
 
     moe_logger = None

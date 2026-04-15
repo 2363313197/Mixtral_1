@@ -269,6 +269,7 @@ class SparseMoeWrapper(nn.Module):
         moe_logger: MoeTraceLogger | None = None,
         prefetch_policy: str = "none",
         prefetch_budget: int = 2,
+        prefetch_enabled_layers: tuple[int, ...] | None = None,
     ):
         super().__init__()
 
@@ -284,12 +285,20 @@ class SparseMoeWrapper(nn.Module):
 
         self.prefetch_policy = prefetch_policy
         self.prefetch_budget = max(0, int(prefetch_budget))
+        self.prefetch_enabled_layers = prefetch_enabled_layers
+        self._prefetch_enabled = (
+            prefetch_enabled_layers is None or layer_id in prefetch_enabled_layers
+        )
         self._prev_active: Set[int] = set()
         self._hot_counter: Counter = Counter()
         self._last_prefetched: Set[int] = set()
 
     def _predict_experts(self) -> List[int]:
-        if self.prefetch_policy == "none" or self.prefetch_budget <= 0:
+        if (
+            self.prefetch_policy == "none"
+            or self.prefetch_budget <= 0
+            or not self._prefetch_enabled
+        ):
             return []
         if self.prefetch_policy == "prev_active":
             return sorted(self._prev_active)[: self.prefetch_budget]
@@ -332,7 +341,7 @@ class SparseMoeWrapper(nn.Module):
             )
 
         # evaluate previous prefetch quality against current active set
-        if phase == "decode" and self.prefetch_policy != "none" and self.moe_logger is not None:
+        if phase == "decode" and self.prefetch_policy != "none" and self._prefetch_enabled and self.moe_logger is not None:
             active_set_now = set(active_experts)
             useful = len(self._last_prefetched & active_set_now)
             wasted = len(self._last_prefetched - active_set_now)
@@ -377,7 +386,7 @@ class SparseMoeWrapper(nn.Module):
             final_hidden_states.index_add_(0, top_x, current_hidden_states.to(hidden_states.dtype))
 
         # issue prefetch for next decode round
-        if phase == "decode" and self.prefetch_policy != "none" and self.prefetch_budget > 0:
+        if phase == "decode" and self.prefetch_policy != "none" and self._prefetch_enabled and self.prefetch_budget > 0:
             predicted = self._predict_experts()
             active_set_now = set(active_experts)
             predicted = [e for e in predicted if e not in active_set_now][: self.prefetch_budget]
