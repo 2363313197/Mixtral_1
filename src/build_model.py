@@ -35,6 +35,11 @@ class OffloadConfig:
     buffer_size: int
     offload_per_layer: int
 
+@dataclass(frozen=True)
+class PrefetchConfig:
+    policy: str = "none"
+    budget: int = 2
+
 
 class QuantConfig:
     def __init__(
@@ -170,6 +175,7 @@ def build_model(
     offload_config: OffloadConfig,
     state_path: str,
     moe_logger: MoeTraceLogger | None = None,
+    prefetch_config: PrefetchConfig = PrefetchConfig(),
 ):
     model_name = "mistralai/Mixtral-8x7B-Instruct-v0.1"
 
@@ -218,6 +224,8 @@ def build_model(
             curr_layer.block_sparse_moe.gate,
             expert_cache,
             moe_logger=moe_logger,
+            prefetch_policy=prefetch_config.policy,
+            prefetch_budget=prefetch_config.budget,
         )
 
         for expert_idx in range(model_config.num_local_experts):

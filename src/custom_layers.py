@@ -1,8 +1,10 @@
 import copy
+import time
 import functools
 from transformers.models.mixtral.configuration_mixtral import MixtralConfig
 from transformers.activations import ACT2FN
-from typing import Dict, Any
+from typing import Dict, Any, List, Set
+from collections import Counter
 from hqq.core.quantize import HQQLinear, Quantizer
 
 import torch
@@ -258,7 +260,16 @@ class MixtralBLockSparseTop2MLP_HQQ(nn.Module):
 
 
 class SparseMoeWrapper(nn.Module):
-    def __init__(self, config, layer_id, gate, expert_cache, moe_logger: MoeTraceLogger | None = None):
+    def __init__(
+        self,
+        config,
+        layer_id,
+        gate,
+        expert_cache,
+        moe_logger: MoeTraceLogger | None = None,
+        prefetch_policy: str = "none",
+        prefetch_budget: int = 2,
+    ):
         super().__init__()
 
         self.hidden_dim = config.hidden_size
@@ -270,6 +281,21 @@ class SparseMoeWrapper(nn.Module):
         self.gate = gate
         self.experts = expert_cache
         self.moe_logger = moe_logger
+
+        self.prefetch_policy = prefetch_policy
+        self.prefetch_budget = max(0, int(prefetch_budget))
+        self._prev_active: Set[int] = set()
+        self._hot_counter: Counter = Counter()
+        self._last_prefetched: Set[int] = set()
+
+    def _predict_experts(self) -> List[int]:
+        if self.prefetch_policy == "none" or self.prefetch_budget <= 0:
+            return []
+        if self.prefetch_policy == "prev_active":
+            return sorted(self._prev_active)[: self.prefetch_budget]
+        if self.prefetch_policy == "hotk":
+            return [e for e, _cnt in self._hot_counter.most_common(self.prefetch_budget)]
+        return []
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         batch_size, sequence_length, hidden_dim = hidden_states.shape
@@ -288,7 +314,6 @@ class SparseMoeWrapper(nn.Module):
         )
 
         # One hot encode the selected experts to create an expert mask
-        # this will be used to easily index which expert is going to be sollicitated
         expert_mask = torch.nn.functional.one_hot(selected_experts, num_classes=self.num_experts).permute(2, 1, 0)
 
         active_experts = selected_experts.flatten().unique().tolist()
@@ -306,13 +331,33 @@ class SparseMoeWrapper(nn.Module):
                 phase=phase,
             )
 
-        # Loop over all available experts in the model and perform the computation on each expert
-        for (_layer_index, expert_idx), expert_layer in self.experts.load_experts(
-                *((self.layer_id, expert_idx) for expert_idx in active_experts),
-                unordered=True,
+        # evaluate previous prefetch quality against current active set
+        if phase == "decode" and self.prefetch_policy != "none" and self.moe_logger is not None:
+            active_set_now = set(active_experts)
+            useful = len(self._last_prefetched & active_set_now)
+            wasted = len(self._last_prefetched - active_set_now)
+            self.moe_logger.log_prefetch(
                 request_id=request_id,
                 layer_id=self.layer_id,
                 phase=phase,
+                policy=self.prefetch_policy,
+                budget=self.prefetch_budget,
+                predicted_experts=sorted(self._last_prefetched),
+                issued_experts=[],
+                loaded_experts=[],
+                evicted_experts=[],
+                useful_count=useful,
+                wasted_count=wasted,
+                prefetch_time_ms=None,
+            )
+
+        # Loop over all available experts in the model and perform the computation on each expert
+        for (_layer_index, expert_idx), expert_layer in self.experts.load_experts(
+            *((self.layer_id, expert_idx) for expert_idx in active_experts),
+            unordered=True,
+            request_id=request_id,
+            layer_id=self.layer_id,
+            phase=phase,
         ):
             idx, top_x = torch.where(expert_mask[expert_idx])
             assert top_x.shape[0] > 0
@@ -330,5 +375,47 @@ class SparseMoeWrapper(nn.Module):
             # However `index_add_` only support torch tensors for indexing so we'll use
             # the `top_x` tensor here.
             final_hidden_states.index_add_(0, top_x, current_hidden_states.to(hidden_states.dtype))
+
+        # issue prefetch for next decode round
+        if phase == "decode" and self.prefetch_policy != "none" and self.prefetch_budget > 0:
+            predicted = self._predict_experts()
+            active_set_now = set(active_experts)
+            predicted = [e for e in predicted if e not in active_set_now][: self.prefetch_budget]
+
+            prefetch_start = time.perf_counter()
+            if predicted:
+                prefetch_result = self.experts.prefetch_experts(
+                    *((self.layer_id, e) for e in predicted),
+                    layer_id=self.layer_id,
+                    phase=phase,
+                )
+            else:
+                prefetch_result = {"issued": [], "loaded": [], "evicted": []}
+            prefetch_time_ms = (time.perf_counter() - prefetch_start) * 1000.0
+
+            self._last_prefetched = set(uid[1] for uid in prefetch_result["issued"])
+
+            if self.moe_logger is not None:
+                self.moe_logger.log_prefetch(
+                    request_id=request_id,
+                    layer_id=self.layer_id,
+                    phase=phase,
+                    policy=self.prefetch_policy,
+                    budget=self.prefetch_budget,
+                    predicted_experts=predicted,
+                    issued_experts=[uid[1] for uid in prefetch_result["issued"]],
+                    loaded_experts=[uid[1] for uid in prefetch_result["loaded"]],
+                    evicted_experts=[uid[1] for uid in prefetch_result["evicted"]],
+                    prefetch_time_ms=prefetch_time_ms,
+                )
+        else:
+            self._last_prefetched = set()
+
+        # update policy history for next round
+        active_set = set(active_experts)
+        self._prev_active = active_set
+        for e in active_set:
+            self._hot_counter[e] += 1
+
         final_hidden_states = final_hidden_states.reshape(batch_size, sequence_length, hidden_dim)
         return final_hidden_states, router_logits

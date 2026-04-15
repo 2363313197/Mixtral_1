@@ -90,6 +90,43 @@ class MoeTraceLogger:
             }
         )
 
+    def log_prefetch(
+        self,
+        request_id: Optional[int],
+        layer_id: int,
+        phase: str,
+        policy: str,
+        budget: int,
+        predicted_experts: Sequence[int],
+        issued_experts: Sequence[int],
+        loaded_experts: Sequence[int],
+        evicted_experts: Sequence[int],
+        useful_count: Optional[int] = None,
+        wasted_count: Optional[int] = None,
+        prefetch_time_ms: Optional[float] = None,
+    ) -> None:
+        self._write_event(
+            {
+                "event": "prefetch",
+                "ts_unix": time.time(),
+                "request_id": request_id,
+                "layer_id": int(layer_id),
+                "phase": phase,
+                "policy": policy,
+                "budget": int(budget),
+                "predicted_experts": [int(x) for x in predicted_experts],
+                "prefetch_issued": len(issued_experts),
+                "prefetch_loaded": len(loaded_experts),
+                "prefetch_evicted": len(evicted_experts),
+                "issued_experts": [int(x) for x in issued_experts],
+                "loaded_experts": [int(x) for x in loaded_experts],
+                "evicted_experts": [int(x) for x in evicted_experts],
+                "prefetch_useful": useful_count,
+                "prefetch_wasted": wasted_count,
+                "prefetch_time_ms": prefetch_time_ms,
+            }
+        )
+
     @staticmethod
     def _jaccard(a: Set[int], b: Set[int]) -> float:
         union = a | b

@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Iterator, Tuple, List
+from typing import Any, Dict, Optional, Iterator, Tuple, List, Set
 from collections import deque, defaultdict, OrderedDict
 from .expert_wrapper import MixtralExpertWrapper
 
@@ -209,6 +209,48 @@ class ExpertCache:
                     raise RuntimeError("internal error: caching algorithm failed")
         finally:
             self.active = False
+
+    def prefetch_experts(
+            self,
+            *uids: ExpertUID,
+            layer_id: Optional[int] = None,
+            phase: Optional[str] = None,
+    ) -> Dict[str, list]:
+        """Best-effort prefetch of offloaded experts into device cache."""
+        if len(uids) == 0:
+            return {"issued": [], "loaded": [], "evicted": []}
+
+        # de-duplicate while keeping order
+        seen: Set[ExpertUID] = set()
+        deduped_uids: List[ExpertUID] = []
+        for uid in uids:
+            if uid not in seen:
+                deduped_uids.append(uid)
+                seen.add(uid)
+
+        infos = [self.registered_experts[uid] for uid in deduped_uids]
+        if len(set(info.eviction_group for info in infos)) != 1:
+            raise ValueError("prefetch experts must be in the same eviction group")
+
+        eviction_group = self.group_infos[infos[0].eviction_group]
+
+        issued: List[ExpertUID] = []
+        loaded: List[ExpertUID] = []
+        evicted: List[ExpertUID] = []
+
+        for info_to_load in infos:
+            issued.append(info_to_load.uid)
+            if not info_to_load.offloaded:
+                continue
+            if len(eviction_group.main_infos) == 0:
+                continue
+
+            info_to_evict = eviction_group.choose_expert_to_evict()
+            _loaded_expert, evicted_uid = self._swap(info_to_load, info_to_evict)
+            loaded.append(info_to_load.uid)
+            evicted.append(evicted_uid)
+
+        return {"issued": issued, "loaded": loaded, "evicted": evicted}
 
     def _swap(self, info_to_load: ExpertInfo, info_to_evict: ExpertInfo) -> Tuple[nn.Module, ExpertUID]:
         """Swap an offloaded expert (info_to_load) with an on-device expert (info_to_evict) return the loaded expert"""

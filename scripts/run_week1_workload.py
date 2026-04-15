@@ -25,6 +25,8 @@ def parse_args():
     p.add_argument("--state-path", default="/hy-tmp/Mixtral-8x7B-Instruct-v0.1-offloading-demo")
     p.add_argument("--model-name", default="mistralai/Mixtral-8x7B-Instruct-v0.1")
     p.add_argument("--offload-per-layer", type=int, default=4)
+    p.add_argument("--prefetch-policy", choices=("none", "prev_active", "hotk"), default="none")
+    p.add_argument("--prefetch-budget", type=int, default=2)
     p.add_argument("--moe-log-path", default=None)
     p.add_argument("--moe-max-tokens-per-layer-log", type=int, default=100000)
     p.add_argument("--moe-routing-event-mode", choices=("expanded", "nested"), default="expanded")
@@ -68,6 +70,8 @@ def main():
         prompt=None,
         chat=False,
         offload_per_layer=args.offload_per_layer,
+        prefetch_policy=args.prefetch_policy,
+        prefetch_budget=args.prefetch_budget,
         max_new_tokens=args.max_new_tokens,
         temperature=args.temperature,
         top_p=args.top_p,

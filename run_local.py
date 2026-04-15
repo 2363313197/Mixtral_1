@@ -6,7 +6,7 @@ from hqq.core.quantize import BaseQuantizeConfig
 from transformers import AutoConfig, AutoTokenizer
 from transformers.generation.streamers import BaseStreamer
 
-from src.build_model import OffloadConfig, QuantConfig, build_model
+from src.build_model import OffloadConfig, PrefetchConfig, QuantConfig, build_model
 from src.moe_trace import MoeTraceLogger
 
 
@@ -89,6 +89,18 @@ def parse_args():
         type=int,
         default=4,
         help="Experts per layer to keep offloaded to CPU. Higher uses less VRAM.",
+    )
+    parser.add_argument(
+        "--prefetch-policy",
+        choices=("none", "prev_active", "hotk"),
+        default="none",
+        help="MoE prefetch policy for offloaded experts.",
+    )
+    parser.add_argument(
+        "--prefetch-budget",
+        type=int,
+        default=2,
+        help="Max experts to prefetch per layer per decode round.",
     )
     parser.add_argument(
         "--max-new-tokens",
@@ -187,6 +199,11 @@ def load_model_and_tokenizer(args):
         offload_per_layer=args.offload_per_layer,
     )
 
+    prefetch_config = PrefetchConfig(
+        policy=args.prefetch_policy,
+        budget=args.prefetch_budget,
+    )
+
     moe_logger = None
     if args.moe_log_path:
         moe_logger = MoeTraceLogger(
@@ -203,6 +220,7 @@ def load_model_and_tokenizer(args):
         offload_config=offload_config,
         state_path=str(state_path),
         moe_logger=moe_logger,
+        prefetch_config=prefetch_config,
     )
     model.eval()
     return model, tokenizer, device, moe_logger
