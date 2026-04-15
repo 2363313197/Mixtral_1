@@ -270,6 +270,7 @@ class SparseMoeWrapper(nn.Module):
         prefetch_policy: str = "none",
         prefetch_budget: int = 2,
         prefetch_enabled_layers: tuple[int, ...] | None = None,
+        prefetch_eviction_aware: bool = False,
     ):
         super().__init__()
 
@@ -286,6 +287,7 @@ class SparseMoeWrapper(nn.Module):
         self.prefetch_policy = prefetch_policy
         self.prefetch_budget = max(0, int(prefetch_budget))
         self.prefetch_enabled_layers = prefetch_enabled_layers
+        self.prefetch_eviction_aware = prefetch_eviction_aware
         self._prefetch_enabled = (
             prefetch_enabled_layers is None or layer_id in prefetch_enabled_layers
         )
@@ -397,6 +399,7 @@ class SparseMoeWrapper(nn.Module):
                     *((self.layer_id, e) for e in predicted),
                     layer_id=self.layer_id,
                     phase=phase,
+                    eviction_aware=self.prefetch_eviction_aware,
                 )
             else:
                 prefetch_result = {"issued": [], "loaded": [], "evicted": []}

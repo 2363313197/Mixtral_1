@@ -28,6 +28,7 @@ def parse_args():
     p.add_argument("--prefetch-policy", choices=("none", "prev_active", "hotk"), default="none")
     p.add_argument("--prefetch-budget", type=int, default=2)
     p.add_argument("--prefetch-layers", default=None)
+    p.add_argument("--prefetch-eviction-aware", action="store_true")
     p.add_argument("--moe-log-path", default=None)
     p.add_argument("--moe-max-tokens-per-layer-log", type=int, default=100000)
     p.add_argument("--moe-routing-event-mode", choices=("expanded", "nested"), default="expanded")
@@ -74,6 +75,7 @@ def main():
         prefetch_policy=args.prefetch_policy,
         prefetch_budget=args.prefetch_budget,
         prefetch_layers=args.prefetch_layers,
+        prefetch_eviction_aware=args.prefetch_eviction_aware,
         max_new_tokens=args.max_new_tokens,
         temperature=args.temperature,
         top_p=args.top_p,

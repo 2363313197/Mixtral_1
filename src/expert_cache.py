@@ -24,19 +24,29 @@ class EvictionGroupInfo:
     offloaded_infos: OrderedDict[ExpertUID, ExpertInfo] = field(default_factory=OrderedDict)
     hits: int = field(default=0)
     misses: int = field(default=0)
+    protected_main_uids: Set[ExpertUID] = field(default_factory=set)
 
     def add(self, info: ExpertInfo):
         infos_odict = self.offloaded_infos if info.offloaded else self.main_infos
         assert info.uid not in infos_odict, f"expert {info.uid} already exists"
         infos_odict[info.uid] = info
 
-    def choose_expert_to_evict(self) -> ExpertInfo:
+    def choose_expert_to_evict(self, avoid_uids: Optional[Set[ExpertUID]] = None) -> ExpertInfo:
+        avoid_uids = set() if avoid_uids is None else set(avoid_uids)
+        protected = avoid_uids | self.protected_main_uids
         for uid, info in self.main_infos.items():
-            return info  # least recently used
+            if uid not in protected:
+                return info  # least recently used among non-protected experts
+        for uid, info in self.main_infos.items():
+            if uid not in avoid_uids:
+                return info  # fall back to protected experts if needed
+        for uid, info in self.main_infos.items():
+            return info  # final fallback
         raise ValueError("No evictable experts")
 
     def swap(self, info_to_load: ExpertInfo, info_to_evict: ExpertInfo):
         assert info_to_load.uid in self.offloaded_infos and info_to_evict.uid in self.main_infos
+        self.protected_main_uids.discard(info_to_evict.uid)
         self.main_infos[info_to_load.uid] = self.offloaded_infos.pop(info_to_load.uid)
         self.main_infos.move_to_end(info_to_load.uid, last=True)
         self.offloaded_infos[info_to_evict.uid] = self.main_infos.pop(info_to_evict.uid)
@@ -44,12 +54,19 @@ class EvictionGroupInfo:
     def mark_used(self, info: ExpertInfo):
         if info.uid in self.main_infos:
             self.main_infos.move_to_end(info.uid, last=True)
+            self.protected_main_uids.discard(info.uid)
             self.hits += 1
         elif info.uid in self.offloaded_infos:
             self.offloaded_infos.move_to_end(info.uid, last=True)
             self.misses += 1
         else:
             raise ValueError(f"Expert {info} not in group")
+
+    def set_protected_main_uids(self, uids: Set[ExpertUID]):
+        self.protected_main_uids = {uid for uid in uids if uid in self.main_infos}
+
+    def clear_protected_main_uids(self):
+        self.protected_main_uids.clear()
 
 
 class ExpertCache:
@@ -215,6 +232,7 @@ class ExpertCache:
             *uids: ExpertUID,
             layer_id: Optional[int] = None,
             phase: Optional[str] = None,
+            eviction_aware: bool = False,
     ) -> Dict[str, list]:
         """Best-effort prefetch of offloaded experts into device cache."""
         if len(uids) == 0:
@@ -233,6 +251,8 @@ class ExpertCache:
             raise ValueError("prefetch experts must be in the same eviction group")
 
         eviction_group = self.group_infos[infos[0].eviction_group]
+        if eviction_aware:
+            eviction_group.clear_protected_main_uids()
 
         issued: List[ExpertUID] = []
         loaded: List[ExpertUID] = []
@@ -249,6 +269,9 @@ class ExpertCache:
             _loaded_expert, evicted_uid = self._swap(info_to_load, info_to_evict)
             loaded.append(info_to_load.uid)
             evicted.append(evicted_uid)
+
+        if eviction_aware:
+            eviction_group.set_protected_main_uids(set(issued))
 
         return {"issued": issued, "loaded": loaded, "evicted": evicted}
 

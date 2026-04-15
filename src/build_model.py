@@ -41,6 +41,7 @@ class PrefetchConfig:
     policy: str = "none"
     budget: int = 2
     enabled_layers: Optional[tuple[int, ...]] = None
+    eviction_aware: bool = False
 
 
 class QuantConfig:
@@ -229,6 +230,7 @@ def build_model(
             prefetch_policy=prefetch_config.policy,
             prefetch_budget=prefetch_config.budget,
             prefetch_enabled_layers=prefetch_config.enabled_layers,
+            prefetch_eviction_aware=prefetch_config.eviction_aware,
         )
 
         for expert_idx in range(model_config.num_local_experts):

@@ -108,6 +108,11 @@ def parse_args():
         help="Optional comma-separated 0-based layer ids that are allowed to prefetch. Example: 7,8,9,12,16,18",
     )
     parser.add_argument(
+        "--prefetch-eviction-aware",
+        action="store_true",
+        help="Protect prefetched experts from eviction until they are used or replaced by the next prefetch round.",
+    )
+    parser.add_argument(
         "--max-new-tokens",
         type=int,
         default=256,
@@ -223,6 +228,7 @@ def load_model_and_tokenizer(args):
         policy=args.prefetch_policy,
         budget=args.prefetch_budget,
         enabled_layers=parse_prefetch_layers(args.prefetch_layers),
+        eviction_aware=args.prefetch_eviction_aware,
     )
 
     moe_logger = None
